@@ -6,3 +6,4 @@ data/raw/
 *.csv
 *.zip
 .vscode/
+data/processed/
