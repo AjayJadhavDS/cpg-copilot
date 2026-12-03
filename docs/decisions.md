@@ -1,7 +1,7 @@
-## ADR-001: Dataset and storage
-- Data: M5 subset, last 365 days, all 10 stores; inventory is synthetic.
-- Storage: BigQuery, sales_daily partitioned by date, clustered by store_id and item_id.
-- Why: realistic CPG data at a size that stays inside the free tier.
+## ADR-001 (revised): Dataset
+- Replaced M5 (11M rows, cryptic IDs, 2016) with synthetic "FreshMart Foods":
+  8 products, 5 Maharashtra stores, 90 days ending yesterday, 3 planted stock issues.
+- Why: human-readable, verifiable by eye, known answers for evals.
 
 ## ADR-002: Model access
 - Gemini via Vertex AI with Application Default Credentials, not an AI Studio API key.
