@@ -7,3 +7,4 @@ data/raw/
 *.zip
 .vscode/
 data/processed/
+test.py
