@@ -8,3 +8,4 @@ data/raw/
 .vscode/
 data/processed/
 notes.txt
+rag_ingest/chroma_db/

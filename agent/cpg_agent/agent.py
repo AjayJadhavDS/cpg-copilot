@@ -9,6 +9,7 @@ from google.adk.integrations.bigquery import BigQueryToolset, BigQueryCredential
 from google.adk.integrations.bigquery.config import BigQueryToolConfig, WriteMode
 from google.adk.tools.mcp_tool import McpToolset
 from google.adk.tools.mcp_tool.mcp_session_manager import StreamableHTTPConnectionParams
+from .rag_tool import search_policies
 
 load_dotenv(Path(__file__).parent / ".env")
 PROJECT = os.getenv("GOOGLE_CLOUD_PROJECT")
@@ -53,11 +54,19 @@ Rules:
 - Answer with store and product NAMES, not IDs.
 - Show the SQL you ran (if any), then a short business answer.
 - If a question can't be answered from the data or tools, say so. Never guess.
+- For policy, discount, returns, SOP or definition questions, use search_policies.
+  Answer ONLY from the returned text and cite the source as (document > section).
+  If the results don't contain the answer, say it is not in our policies.
+- If a business term is ambiguous (e.g. "last quarter", "revenue"), check the
+  glossary with search_policies before writing SQL.
+- For reorder questions (what to do, how much to order), call suggest_reorder.
+  Do NOT recalculate order quantities yourself. Use search_policies only to
+  cite or explain the rule.
 """
 
 root_agent = Agent(
     name="cpg_sales_agent",
     model="gemini-3.5-flash",
     instruction=INSTRUCTION,
-    tools=[bq_tools, inventory_tools],
+    tools=[bq_tools, inventory_tools,search_policies],
 )

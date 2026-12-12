@@ -2,6 +2,7 @@ import os
 from datetime import timedelta
 from fastmcp import FastMCP
 from google.cloud import bigquery
+import math
 
 PROJECT = os.getenv("GOOGLE_CLOUD_PROJECT", "groovy-facet-516516-v8")
 DS = f"{PROJECT}.cpg"
@@ -49,7 +50,7 @@ def _stock_rows(product_id: str | None = None, store_id: str | None = None) -> l
       WHERE date > @start AND date <= @end
       GROUP BY 1, 2
     )
-    SELECT st.store_name, p.product_name, i.store_id, i.product_id,   -- CHANGED: readable names
+    SELECT SELECT st.store_name, st.city, p.product_name, i.store_id, i.product_id,
            i.stock_on_hand,
            ROUND(v.velocity, 1) AS velocity,
            ROUND(SAFE_DIVIDE(i.stock_on_hand, v.velocity), 1) AS days_of_cover
@@ -106,6 +107,48 @@ def forecast_demand(store_id: str, product_id: str, days: int = 7) -> dict:
     return {"store_id": store_id, "product_id": product_id,
             "method": "8-week day-of-week average",
             "total_units": round(sum(x["units"] for x in daily), 1), "daily": daily}
+
+
+# ---- Replenishment rules (mirror data/policies/replenishment_sop.md) ----
+TARGET_COVER_DAYS = 14
+CASE_SIZES = {"P01": 96, "P02": 10, "P03": 12, "P04": 24,
+              "P05": 48, "P06": 12, "P07": 36, "P08": 72}
+STANDARD_LEAD = "3 days"
+EMERGENCY_LEAD = {"Nashik": "48 hours"}          # everyone else: 24 hours
+
+
+@mcp.tool
+def suggest_reorder(store_id: str, product_id: str) -> dict:
+    """Recommend a reorder for one product in one store, following the
+    replenishment SOP: order type (NONE / STANDARD / EMERGENCY), cases and
+    units to order (to reach 14 days of cover, rounded up to full cases),
+    lead time and approval needed."""
+    rows = _stock_rows(product_id, store_id)
+    if not rows:
+        return {"error": f"No data for {product_id} in {store_id}"}
+    r = rows[0]
+    result = {k: r[k] for k in ("store_name", "product_name", "stock_on_hand",
+                                "velocity", "days_of_cover", "status")}
+
+    if r["status"] in ("OK", "NO_SALES"):
+        return {**result, "order_type": "NONE",
+                "reason": "Days of cover is 7 or more - no reorder needed."}
+
+    case_size = CASE_SIZES[product_id]
+    units_needed = TARGET_COVER_DAYS * r["velocity"] - r["stock_on_hand"]
+    cases = max(math.ceil(units_needed / case_size), 1)
+    emergency = r["status"] == "CRITICAL"
+
+    return {**result,
+            "order_type": "EMERGENCY" if emergency else "STANDARD",
+            "target_cover_days": TARGET_COVER_DAYS,
+            "units_needed": round(units_needed, 1),
+            "case_size": case_size,
+            "cases_to_order": cases,
+            "units_to_order": cases * case_size,
+            "lead_time": EMERGENCY_LEAD.get(r["city"], "24 hours") if emergency else STANDARD_LEAD,
+            "approval": "Store Manager" if emergency else "Not required",
+            "rule_source": "replenishment_sop.md"}
 
 
 @mcp.resource("cpg://definitions")
