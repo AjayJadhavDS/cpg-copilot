@@ -50,7 +50,7 @@ def _stock_rows(product_id: str | None = None, store_id: str | None = None) -> l
       WHERE date > @start AND date <= @end
       GROUP BY 1, 2
     )
-    SELECT SELECT st.store_name, st.city, p.product_name, i.store_id, i.product_id,
+    SELECT st.store_name, st.city, p.product_name, i.store_id, i.product_id,
            i.stock_on_hand,
            ROUND(v.velocity, 1) AS velocity,
            ROUND(SAFE_DIVIDE(i.stock_on_hand, v.velocity), 1) AS days_of_cover
