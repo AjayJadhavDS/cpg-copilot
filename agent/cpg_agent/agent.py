@@ -1,72 +1,57 @@
-import os
 from pathlib import Path
-
-import google.auth
 from dotenv import load_dotenv
+
+load_dotenv(Path(__file__).parent / ".env")   # must run before importing specialists
+
+import uuid
+from datetime import datetime, timezone
+
 from google.cloud import bigquery
 from google.adk.agents import Agent
-from google.adk.integrations.bigquery import BigQueryToolset, BigQueryCredentialsConfig
-from google.adk.integrations.bigquery.config import BigQueryToolConfig, WriteMode
-from google.adk.tools.mcp_tool import McpToolset
-from google.adk.tools.mcp_tool.mcp_session_manager import StreamableHTTPConnectionParams
-from .rag_tool import search_policies
+from google.adk.tools import FunctionTool
+from google.adk.tools.agent_tool import AgentTool
 
-load_dotenv(Path(__file__).parent / ".env")
-PROJECT = os.getenv("GOOGLE_CLOUD_PROJECT")
+from .specialists import sales_analyst, inventory_planner, policy_expert, PROJECT, MODEL
 
-# "today" for the agent = latest date in the data (same rule as the MCP server)
-AS_OF = list(bigquery.Client(project=PROJECT).query(
-    f"SELECT MAX(date) AS d FROM `{PROJECT}.cpg.sales_daily`").result())[0]["d"]
 
-# Tool 1: BigQuery (read-only, limited tools)
-credentials, _ = google.auth.default()
-bq_tools = BigQueryToolset(
-    credentials_config=BigQueryCredentialsConfig(credentials=credentials),
-    bigquery_tool_config=BigQueryToolConfig(write_mode=WriteMode.BLOCKED),
-    tool_filter=["list_table_ids", "get_table_info", "execute_sql"],
-)
+def place_order(store_id: str, product_id: str, cases: int, units: int, order_type: str) -> dict:
+    """Place a purchase order for one product at one store. Use ONLY the exact
+    store_id, product_id, cases, units and order_type from the inventory_planner's
+    reorder recommendation."""
+    order = {
+        "order_id": f"PO-{uuid.uuid4().hex[:8].upper()}",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "store_id": store_id, "product_id": product_id,
+        "cases": cases, "units": units, "order_type": order_type, "status": "PLACED",
+    }
+    errors = bigquery.Client(project=PROJECT).insert_rows_json(
+        f"{PROJECT}.cpg.purchase_orders", [order])
+    return {"error": str(errors)} if errors else order
 
-# Tool 2: our inventory MCP server
-inventory_tools = McpToolset(
-    connection_params=StreamableHTTPConnectionParams(url="http://127.0.0.1:8765/mcp")
-)
-
-INSTRUCTION = f"""
-You are a sales and inventory analyst for FreshMart Foods, a CPG company
-selling 8 products through 5 stores in Maharashtra.
-
-BigQuery project `{PROJECT}`, dataset `cpg`:
-- sales_daily(date, store_id, product_id, units, price, revenue) - one row per store, product, day
-- products(product_id, product_name, category, price) - categories: Food, Beverages, Home & Personal Care
-- stores(store_id, store_name, city, region) - regions: Pune, Mumbai
-- inventory(store_id, product_id, stock_on_hand, snapshot_date)
-
-Rules:
-- Data is available up to {AS_OF}. Treat {AS_OF} as "today".
-- For stock, days of cover, low-stock or forecast questions, ALWAYS use the
-  inventory tools. Never calculate these in SQL yourself.
-- For low-stock questions without a threshold, use max_days_of_cover = 7
-  so both CRITICAL and LOW items are shown.
-- Tools need IDs (S01, P01). Look up IDs from the stores/products tables when
-  the user gives names.
-- Always filter sales_daily by date.
-- Compute all totals, ratios and percentages in SQL, never in your head.
-- Answer with store and product NAMES, not IDs.
-- Show the SQL you ran (if any), then a short business answer.
-- If a question can't be answered from the data or tools, say so. Never guess.
-- For policy, discount, returns, SOP or definition questions, use search_policies.
-  Answer ONLY from the returned text and cite the source as (document > section).
-  If the results don't contain the answer, say it is not in our policies.
-- If a business term is ambiguous (e.g. "last quarter", "revenue"), check the
-  glossary with search_policies before writing SQL.
-- For reorder questions (what to do, how much to order), call suggest_reorder.
-  Do NOT recalculate order quantities yourself. Use search_policies only to
-  cite or explain the rule.
-"""
 
 root_agent = Agent(
-    name="cpg_sales_agent",
-    model="gemini-3.5-flash",
-    instruction=INSTRUCTION,
-    tools=[bq_tools, inventory_tools,search_policies],
+    name="freshmart_copilot",
+    model=MODEL,
+    instruction="""
+You are FreshMart's operations copilot. You coordinate three specialists:
+- sales_analyst: sales and revenue numbers
+- inventory_planner: stock, forecasts, reorder recommendations
+- policy_expert: policies, SOPs, definitions
+
+Rules:
+- Never answer business questions from your own knowledge; ask the right specialist(s).
+- If a question spans areas (e.g. "what should we do about low stock?"), call each
+  relevant specialist and combine their answers into one clear reply.
+- To place an order: first get the recommendation from inventory_planner, show it
+  to the user, then call place_order with exactly those numbers. The user approves
+  or rejects it in the confirmation prompt.
+- Keep the specialists' citations in your final answer.
+- If a specialist reports an error, tell the user. Do not work around it.
+""",
+    tools=[
+        AgentTool(agent=sales_analyst),
+        AgentTool(agent=inventory_planner),
+        AgentTool(agent=policy_expert),
+        FunctionTool(place_order, require_confirmation=True),   # human approval
+    ],
 )
