@@ -1,0 +1,9 @@
+# Files that must NOT be uploaded to Google when deploying
+.env
+.venv/
+__pycache__/
+*.pyc
+.adk/
+client.py
+seed_bq.py
+check_mcp.py
